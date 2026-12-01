@@ -75,6 +75,12 @@ public class Cli implements Callable<Integer> {
      * rebuild suffix (if any) is still applied afterwards.
      */
     static final String PROP_VERSION_OVERRIDE = "versionOverride";
+    /**
+     * PME's {@code enforceVersionPrefix}: a starting version that does not already carry this reference (e.g.
+     * {@code rhlw}) gets {@code <reference>-00000} appended before the DA lookup and the version calculation, so
+     * {@code 2.6.0} is aligned as {@code 2.6.0.rhlw-00000}. Not applied to {@code versionOverride}, as in PME.
+     */
+    static final String PROP_ENFORCE_VERSION_PREFIX = "enforceVersionPrefix";
     static final String PROP_VERSION_INCREMENTAL_SUFFIX_PADDING = "versionIncrementalSuffixPadding";
     /** PME's property, now governing the PME-shaped {@code alignmentReport.json} (see {@link PmeAlignmentReport}). */
     static final String PROP_REPORT_JSON = "reportJSONOutputFile";
@@ -462,18 +468,26 @@ public class Cli implements Callable<Integer> {
      * {@code base} version that replaces them as the starting point for the publish-version computation
      * ({@code alignment.version} for the injected coordinate, else {@code versionOverride}). When {@code base}
      * is {@code null} each literal is its own starting point, as before {@code versionOverride} existed.
+     * {@code fromVersionOverride} is true when {@code base} is the {@code versionOverride} value.
      */
     private static final class AlignmentTarget {
         private final String groupId;
         private final String artifactId;
         private final Set<String> literals;
         private final String base;
+        private final boolean fromVersionOverride;
 
-        private AlignmentTarget(String groupId, String artifactId, Set<String> literals, String base) {
+        private AlignmentTarget(
+                String groupId,
+                String artifactId,
+                Set<String> literals,
+                String base,
+                boolean fromVersionOverride) {
             this.groupId = groupId;
             this.artifactId = artifactId;
             this.literals = literals;
             this.base = base;
+            this.fromVersionOverride = fromVersionOverride;
         }
 
         /** The versions to start a computation (and a DA lookup) from. */
@@ -515,6 +529,8 @@ public class Cli implements Callable<Integer> {
      * every literal of every artifact maps to it. No DA lookup, so no {@code restURL} is needed.</li>
      * <li>{@code versionIncrementalSuffix}: DA is asked for the latest build of each starting version (the
      * override, when set, else each declared literal), and the suffix serial is incremented from there.</li>
+     * <li>{@code enforceVersionPrefix}: every starting version except an override gets the reference first (see
+     * {@link VersionIncrementer#enforceVersionPrefix}); the declared literals stay the rewrite keys.</li>
      * </ul>
      *
      * @return the rewrite map (possibly empty), or {@code null} if the run must fail; the reason is already logged
@@ -574,24 +590,33 @@ public class Cli implements Callable<Integer> {
             }
         }
 
+        if (enforcedVersionPrefix() != null) {
+            logger.info(
+                    "Enforcing version prefix {}: starting versions without it are aligned as <version>.{}-<serial>",
+                    enforcedVersionPrefix(),
+                    enforcedVersionPrefix());
+        }
+
         if (!suffixConfigured) {
-            // versionOverride alone: no suffix to compute, so no DA round-trip is needed.
+            // versionOverride and/or enforceVersionPrefix without a suffix: nothing to look up, so no DA round-trip.
             for (AlignmentTarget t : targets) {
-                final String newVersion;
-                try {
-                    newVersion = VersionIncrementer.applyOverride(t.base);
-                } catch (ManipulationException e) {
-                    logger.error(
-                            "Cannot compute a publish version for {}:{} from {}: {}",
-                            t.groupId,
-                            t.artifactId,
-                            t.base,
-                            e.getMessage());
-                    return null;
-                }
-                logger.info("    {}:{}:{} -> {}", t.groupId, t.artifactId, t.base, newVersion);
-                for (String literal : t.literals) {
-                    putRewrite(rewrites, literal, newVersion);
+                for (String start : t.startingVersions()) {
+                    final String newVersion;
+                    try {
+                        newVersion = VersionIncrementer.applyOverride(withVersionPrefix(t, start));
+                    } catch (ManipulationException e) {
+                        logger.error(
+                                "Cannot compute a publish version for {}:{} from {}: {}",
+                                t.groupId,
+                                t.artifactId,
+                                start,
+                                e.getMessage());
+                        return null;
+                    }
+                    logger.info("    {}:{}:{} -> {}", t.groupId, t.artifactId, start, newVersion);
+                    for (String literal : t.rewriteKeysFor(start)) {
+                        putRewrite(rewrites, literal, newVersion);
+                    }
                 }
             }
             return rewrites;
@@ -628,10 +653,12 @@ public class Cli implements Callable<Integer> {
         final Map<String, PublishGroup> groups = new LinkedHashMap<>();
         for (AlignmentTarget t : targets) {
             for (String start : t.startingVersions()) {
+                // The prefixed version drives grouping, lookup and calculation; the literal stays the rewrite key.
+                final String prefixed = withVersionPrefix(t, start);
                 final String key;
                 final ProjectVersionRef ref;
                 try {
-                    key = incrementer.baseOf(start);
+                    key = incrementer.baseOf(prefixed);
                     ref = lookupRefOf(t, start);
                 } catch (ManipulationException e) {
                     // No usable base version (e.g. a bare "SNAPSHOT"): abort rather than silently
@@ -644,7 +671,7 @@ public class Cli implements Callable<Integer> {
                             e.getMessage());
                     return null;
                 }
-                groups.computeIfAbsent(key, k -> new PublishGroup(start)).add(ref, t.rewriteKeysFor(start));
+                groups.computeIfAbsent(key, k -> new PublishGroup(prefixed)).add(ref, t.rewriteKeysFor(start));
             }
         }
 
@@ -757,7 +784,13 @@ public class Cli implements Callable<Integer> {
                         PROP_VERSION_OVERRIDE,
                         override);
             }
-            targets.add(new AlignmentTarget(artifact.getGroupId(), artifact.getArtifactId(), literals, base));
+            targets.add(
+                    new AlignmentTarget(
+                            artifact.getGroupId(),
+                            artifact.getArtifactId(),
+                            literals,
+                            base,
+                            injected == null && override != null));
         }
         return targets;
     }
@@ -797,13 +830,14 @@ public class Cli implements Callable<Integer> {
     /**
      * The DA lookup ref for a starting version. A version taken from the build files is normalised the way PME's
      * {@code RESTCollector} does ({@link VersionIncrementer#lookupVersionOf}), so {@code 1.9.11-SNAPSHOT} is looked up
-     * as {@code 1.9.11}. A {@code base} (override or {@code alignment.version}) is sent raw, as PME does.
+     * as {@code 1.9.11}. A {@code base} (override or {@code alignment.version}) is sent raw, as PME does. The
+     * {@code enforceVersionPrefix} reference is then applied (last, as in PME), except to an override.
      *
      * @throws ManipulationException if a file-derived version has no usable base
      */
-    private static ProjectVersionRef lookupRefOf(AlignmentTarget t, String start) throws ManipulationException {
+    private ProjectVersionRef lookupRefOf(AlignmentTarget t, String start) throws ManipulationException {
         String version = t.base != null ? start : VersionIncrementer.lookupVersionOf(start);
-        return toRef(t.groupId, t.artifactId, version);
+        return toRef(t.groupId, t.artifactId, withVersionPrefix(t, version));
     }
 
     /**
@@ -851,12 +885,33 @@ public class Cli implements Callable<Integer> {
 
     /**
      * The analogue of the option check in PME's {@code VersioningState.isEnabled()}: whether any option that asks
-     * for the project version to be modified is configured. Today that is {@code versionIncrementalSuffix} or
-     * {@code versionOverride} (there is deliberately no default for either).
+     * for the project version to be modified is configured. Today that is {@code versionIncrementalSuffix},
+     * {@code versionOverride} or a non-blank {@code enforceVersionPrefix} (there is deliberately no default).
      */
     private boolean isVersioningRequested() {
         return properties.getProperty(PROP_VERSION_INCREMENTAL_SUFFIX) != null
-                || properties.getProperty(PROP_VERSION_OVERRIDE) != null;
+                || properties.getProperty(PROP_VERSION_OVERRIDE) != null
+                || enforcedVersionPrefix() != null;
+    }
+
+    /** The trimmed {@code enforceVersionPrefix}, or {@code null} when unset or blank (a no-op, as in PME). */
+    private String enforcedVersionPrefix() {
+        return stringProp(PROP_ENFORCE_VERSION_PREFIX, null);
+    }
+
+    /**
+     * {@code version} with the {@code enforceVersionPrefix} reference applied, unless the target's starting version
+     * comes from {@code versionOverride} (PME skips the prefix for an override) or no prefix is configured.
+     */
+    private String withVersionPrefix(AlignmentTarget t, String version) {
+        String prefix = enforcedVersionPrefix();
+        if (prefix == null || t.fromVersionOverride) {
+            return version;
+        }
+        return VersionIncrementer.enforceVersionPrefix(
+                version,
+                prefix,
+                intProp(PROP_VERSION_INCREMENTAL_SUFFIX_PADDING, VersionIncrementer.DEFAULT_PADDING));
     }
 
     /**

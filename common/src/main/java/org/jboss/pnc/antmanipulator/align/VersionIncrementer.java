@@ -306,6 +306,30 @@ public final class VersionIncrementer {
         return Version.getOsgiVersion(stem);
     }
 
+    /**
+     * PME's {@code VersionCalculator.enforceVersionPrefix}: makes sure {@code version} carries {@code prefix}
+     * followed by a serial. If {@code prefix} already appears preceded by {@code .} or {@code -} and followed by
+     * {@code -} and digits (anywhere, not only at the end), the version is returned unchanged. Otherwise
+     * {@code prefix-0…0} (zero-padded to {@code padding}) is appended as a qualifier suffix, so {@code 2.6.0} becomes
+     * {@code 2.6.0.rhlw-00000} and {@code 1.0-SNAPSHOT} becomes {@code 1.0.rhlw-00000-SNAPSHOT}. A blank
+     * {@code prefix} is a no-op.
+     *
+     * @param version the starting version
+     * @param prefix the reference to enforce, e.g. {@code rhlw}
+     * @param padding the zero-padding width of the appended serial
+     * @return the version carrying the prefix
+     */
+    public static String enforceVersionPrefix(String version, String prefix, int padding) {
+        if (version == null || prefix == null || prefix.trim().isEmpty()) {
+            return version;
+        }
+        String reference = prefix.trim();
+        if (Pattern.compile("[.-]" + Pattern.quote(reference) + "-[0-9]+").matcher(version).find()) {
+            return version;
+        }
+        return Version.appendQualifierSuffix(version, reference + "-" + pad(0, Math.max(1, padding)));
+    }
+
     /** @throws ManipulationException if {@code stem} has no usable content once trimmed */
     private static void requireUsableStem(String stem, String original) throws ManipulationException {
         if (stem == null || stem.trim().isEmpty()) {
