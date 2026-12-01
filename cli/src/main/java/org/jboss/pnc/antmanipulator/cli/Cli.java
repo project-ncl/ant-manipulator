@@ -1,6 +1,7 @@
 package org.jboss.pnc.antmanipulator.cli;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -98,6 +99,9 @@ public class Cli implements Callable<Integer> {
      * too; otherwise that sentinel suffix leaks onto the artifacts.
      */
     static final String PROP_VERSION_MODIFICATION = "versionModification";
+
+    /** Default name of the PME-shaped report, beside the build file. */
+    static final String ALIGNMENT_REPORT_FILE_NAME = "alignmentReport.json";
 
     /**
      * The build file to operate against. Defaults to {@code build.xml} in the current directory,
@@ -377,11 +381,24 @@ public class Cli implements Callable<Integer> {
                         PROP_VERSION_INCREMENTAL_SUFFIX,
                         PROP_VERSION_OVERRIDE);
             } else {
+                // Read before anything is written: the report a previous alignment committed to the tree.
+                final File existingReport = new File(buildFile.getParentFile(), ALIGNMENT_REPORT_FILE_NAME);
+                final Map<String, String> existingVersions;
+                try {
+                    existingVersions = PmeAlignmentReport.readVersions(existingReport);
+                } catch (IOException e) {
+                    logger.error(
+                            "Cannot read the existing {}: {}. Remove it or fix it.",
+                            existingReport,
+                            e.getMessage());
+                    return 10;
+                }
                 Map<String, String> computed = computeVersionRewrites(
                         correlated.getArtifacts(),
                         reconciler,
                         translator,
-                        restUrl);
+                        restUrl,
+                        existingVersions);
                 if (computed == null) {
                     return 10; // the problem has already been logged
                 }
@@ -423,7 +440,7 @@ public class Cli implements Callable<Integer> {
                 String reportPath = properties.getProperty(PROP_REPORT_JSON);
                 File out = reportPath != null && !reportPath.trim().isEmpty()
                         ? new File(reportPath.trim())
-                        : new File(buildFile.getParentFile(), "alignmentReport.json");
+                        : new File(buildFile.getParentFile(), ALIGNMENT_REPORT_FILE_NAME);
                 PmeAlignmentReport.writeTo(pmeReport, out);
                 logger.info("Wrote alignment report to {}", out.getAbsolutePath());
             } else {
@@ -541,6 +558,9 @@ public class Cli implements Callable<Integer> {
      * override, when set, else each declared literal), and the suffix serial is incremented from there.</li>
      * <li>{@code enforceVersionPrefix}: every starting version except an override gets the reference first (see
      * {@link VersionIncrementer#enforceVersionPrefix}); the declared literals stay the rewrite keys.</li>
+     * <li>An {@code alignmentReport.json} already in the tree (GME's existing {@code manipulation.json}, NCL-9971):
+     * for the DA lookup, each coordinate it lists starts from its reported version (see
+     * {@link #reuseExistingVersions}).</li>
      * </ul>
      *
      * @return the rewrite map (possibly empty), or {@code null} if the run must fail; the reason is already logged
@@ -549,7 +569,8 @@ public class Cli implements Callable<Integer> {
             List<CorrelatedGav> artifacts,
             VersionReconciler reconciler,
             Translator translator,
-            String restUrl) {
+            String restUrl,
+            Map<String, String> existingVersions) {
         final Map<String, String> rewrites = new LinkedHashMap<>();
         final String override = isBlank(properties.getProperty(PROP_VERSION_OVERRIDE))
                 ? null
@@ -591,7 +612,7 @@ public class Cli implements Callable<Integer> {
             return rewrites;
         }
 
-        final List<AlignmentTarget> targets = alignmentTargets(artifacts, reconciler, override);
+        List<AlignmentTarget> targets = alignmentTargets(artifacts, reconciler, override);
         if (targets.isEmpty()) {
             // The single decision point for "nothing to align", identical for suffix and override runs. Fail
             // eagerly (NCLSUP-1794): exiting 0 here would leave no alignmentReport.json for PNC/Reqour to read.
@@ -601,6 +622,11 @@ public class Cli implements Callable<Integer> {
                     GavResolver.ALIGN_GROUP_ID,
                     GavResolver.ALIGN_ARTIFACT_ID);
             return null;
+        }
+
+        if (suffixConfigured) {
+            // As in GME, the existing report only changes the DA lookup input, so it is not used without a suffix.
+            targets = reuseExistingVersions(targets, existingVersions);
         }
 
         if (override != null) {
@@ -736,6 +762,57 @@ public class Cli implements Callable<Integer> {
             }
         }
         return rewrites;
+    }
+
+    /**
+     * GME's NCL-9971 for Ant: a coordinate listed in the {@code alignmentReport.json} already in the tree (written by a
+     * previous alignment the tree is built on) is looked up from its reported version, so DA computes the next
+     * increment from the already-aligned base. Like GME, this takes precedence over {@code versionOverride} (and
+     * {@code alignment.version}), {@code enforceVersionPrefix} still applies, and a coordinate missing from the report
+     * or with a blank version keeps its own starting version.
+     *
+     * <p>
+     * The reported version is also a rewrite key: the previous alignment wrote it into the build files, so those sites
+     * are rewritten to the new version too. A value that specific is not shared by unrelated properties.
+     */
+    private List<AlignmentTarget> reuseExistingVersions(
+            List<AlignmentTarget> targets,
+            Map<String, String> existingVersions) {
+        if (existingVersions.isEmpty()) {
+            return targets;
+        }
+        List<AlignmentTarget> result = new ArrayList<>();
+        for (AlignmentTarget t : targets) {
+            String ga = t.groupId + ":" + t.artifactId;
+            String existing = existingVersions.get(ga);
+            String current = t.base != null ? t.base : String.join(", ", t.literals);
+            if (existing == null) {
+                logger.warn(
+                        "No entry for '{}' in the existing {}; using '{}' for the DA lookup.",
+                        ga,
+                        ALIGNMENT_REPORT_FILE_NAME,
+                        current);
+                result.add(t);
+            } else if (existing.isEmpty()) {
+                logger.warn(
+                        "The existing {} has a blank version for '{}'; using '{}' for the DA lookup.",
+                        ALIGNMENT_REPORT_FILE_NAME,
+                        ga,
+                        current);
+                result.add(t);
+            } else {
+                logger.info(
+                        "Reusing existing alignment version '{}' (instead of '{}') as the project REST input version "
+                                + "for '{}'.",
+                        existing,
+                        current,
+                        ga);
+                Set<String> literals = new LinkedHashSet<>(t.literals);
+                literals.add(existing);
+                result.add(new AlignmentTarget(t.groupId, t.artifactId, literals, existing, false));
+            }
+        }
+        return result;
     }
 
     /** Record {@code literal -> newVersion}; if the literal already maps elsewhere keep the first and flag it. */

@@ -402,4 +402,43 @@ class PmeAlignmentReportTest {
         String json = Files.readString(out.toPath());
         assertThat(json).contains("\"executionRoot\"").contains("\"modules\"").contains("org.acme");
     }
+
+    @Test
+    void readVersionsListsExecutionRootAndModules(@TempDir java.nio.file.Path dir) throws Exception {
+        File file = dir.resolve("alignmentReport.json").toFile();
+        Files.write(
+                file.toPath(),
+                ("{ \"executionRoot\" : { \"groupId\" : \"xalan\", \"artifactId\" : \"xalan\","
+                        + " \"version\" : \"2.6.0.rhlw-00001\", \"originalGAV\" : \"xalan:xalan:2.6.0\" },"
+                        + " \"modules\" : [ { \"gav\" : { \"groupId\" : \"xalan\", \"artifactId\" : \"xalan\","
+                        + " \"version\" : \"2.6.0.rhlw-00001\" } },"
+                        + " { \"gav\" : { \"groupId\" : \"xalan\", \"artifactId\" : \"serializer\","
+                        + " \"version\" : \"2.6.0.rhlw-00002\" } } ] }")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        Map<String, String> versions = PmeAlignmentReport.readVersions(file);
+
+        assertThat(versions).containsExactly(
+                Map.entry("xalan:xalan", "2.6.0.rhlw-00001"),
+                Map.entry("xalan:serializer", "2.6.0.rhlw-00002"));
+    }
+
+    @Test
+    void readVersionsOfMissingFileIsEmpty(@TempDir java.nio.file.Path dir) throws Exception {
+        assertThat(PmeAlignmentReport.readVersions(dir.resolve("alignmentReport.json").toFile())).isEmpty();
+    }
+
+    @Test
+    void readVersionsRoundTripsAWrittenReport(@TempDir java.nio.file.Path dir) throws Exception {
+        PME report = new PME();
+        org.jboss.pnc.mavenmanipulator.common.json.GAV gav = new org.jboss.pnc.mavenmanipulator.common.json.GAV();
+        gav.setGroupId("org.acme");
+        gav.setArtifactId("widget");
+        gav.setVersion("1.0.rhlw-00003");
+        report.setGav(gav);
+        File file = PmeAlignmentReport.writeTo(report, dir.resolve("alignmentReport.json").toFile());
+
+        assertThat(PmeAlignmentReport.readVersions(file))
+                .containsExactly(Map.entry("org.acme:widget", "1.0.rhlw-00003"));
+    }
 }
