@@ -389,6 +389,20 @@ class VersionIncrementerTest {
         }
 
         @Test
+        void overrideAlreadyCarryingTheSuffixHasItsSerialRecomputedOnAFirstBuild() throws ManipulationException {
+            // Like PME, an exact serial can't be forced through the override: it is normalised, not preserved.
+            assertThat(incrementer.nextVersion("6.1.0.Final-redhat-7", null).getNewVersion())
+                    .isEqualTo("6.1.0.Final-redhat-00001");
+        }
+
+        @Test
+        void overrideAlreadyCarryingTheSuffixIsIncrementedFromDa() throws ManipulationException {
+            assertThat(
+                    incrementer.nextVersion("6.1.0.Final-redhat-1", "6.1.0.Final-redhat-00001").getNewVersion())
+                    .isEqualTo("6.1.0.Final-redhat-00002");
+        }
+
+        @Test
         void overrideAsBaseVersionIncrementsTheLatestDaBuild() throws ManipulationException {
             assertThat(incrementer.nextVersion("1.2.0.Final", "1.2.0.Final-redhat-00001").getNewVersion())
                     .isEqualTo("1.2.0.Final-redhat-00002");
