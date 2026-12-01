@@ -381,24 +381,12 @@ public class Cli implements Callable<Integer> {
                         PROP_VERSION_INCREMENTAL_SUFFIX,
                         PROP_VERSION_OVERRIDE);
             } else {
-                // Read before anything is written: the report a previous alignment committed to the tree.
-                final File existingReport = new File(buildFile.getParentFile(), ALIGNMENT_REPORT_FILE_NAME);
-                final Map<String, String> existingVersions;
-                try {
-                    existingVersions = PmeAlignmentReport.readVersions(existingReport);
-                } catch (IOException e) {
-                    logger.error(
-                            "Cannot read the existing {}: {}. Remove it or fix it.",
-                            existingReport,
-                            e.getMessage());
-                    return 10;
-                }
                 Map<String, String> computed = computeVersionRewrites(
                         correlated.getArtifacts(),
                         reconciler,
                         translator,
                         restUrl,
-                        existingVersions);
+                        new File(buildFile.getParentFile(), ALIGNMENT_REPORT_FILE_NAME));
                 if (computed == null) {
                     return 10; // the problem has already been logged
                 }
@@ -559,8 +547,8 @@ public class Cli implements Callable<Integer> {
      * <li>{@code enforceVersionPrefix}: every starting version except an override gets the reference first (see
      * {@link VersionIncrementer#enforceVersionPrefix}); the declared literals stay the rewrite keys.</li>
      * <li>An {@code alignmentReport.json} already in the tree (GME's existing {@code manipulation.json}, NCL-9971):
-     * for the DA lookup, each coordinate it lists starts from its reported version (see
-     * {@link #reuseExistingVersions}).</li>
+     * with a DA lookup, each coordinate it lists starts from its reported version, unless that coordinate starts
+     * from {@code versionOverride} (see {@link #reuseExistingVersions}). It is only read when it is used.</li>
      * </ul>
      *
      * @return the rewrite map (possibly empty), or {@code null} if the run must fail; the reason is already logged
@@ -570,7 +558,7 @@ public class Cli implements Callable<Integer> {
             VersionReconciler reconciler,
             Translator translator,
             String restUrl,
-            Map<String, String> existingVersions) {
+            File existingReport) {
         final Map<String, String> rewrites = new LinkedHashMap<>();
         final String override = isBlank(properties.getProperty(PROP_VERSION_OVERRIDE))
                 ? null
@@ -625,7 +613,15 @@ public class Cli implements Callable<Integer> {
         }
 
         if (suffixConfigured) {
-            // As in GME, the existing report only changes the DA lookup input, so it is not used without a suffix.
+            // Only a DA lookup uses the existing report, so it is read (and can fail the run) only here. Nothing has
+            // been written yet.
+            final Map<String, String> existingVersions;
+            try {
+                existingVersions = PmeAlignmentReport.readVersions(existingReport);
+            } catch (IOException e) {
+                logger.error("Cannot read the existing {}: {}. Remove it or fix it.", existingReport, e.getMessage());
+                return null;
+            }
             targets = reuseExistingVersions(targets, existingVersions);
         }
 
@@ -767,9 +763,14 @@ public class Cli implements Callable<Integer> {
     /**
      * GME's NCL-9971 for Ant: a coordinate listed in the {@code alignmentReport.json} already in the tree (written by a
      * previous alignment the tree is built on) is looked up from its reported version, so DA computes the next
-     * increment from the already-aligned base. Like GME, this takes precedence over {@code versionOverride} (and
-     * {@code alignment.version}), {@code enforceVersionPrefix} still applies, and a coordinate missing from the report
-     * or with a blank version keeps its own starting version.
+     * increment from the already-aligned base. {@code enforceVersionPrefix} still applies, and a coordinate missing
+     * from the report or with a blank version keeps its own starting version.
+     *
+     * <p>
+     * A coordinate that starts from {@code versionOverride} keeps it for both the lookup and the calculation: the
+     * explicit override wins, as it does for GME's published version (GME only sends the reused version to DA). An
+     * injected {@code alignment.version} does not win: Ant configs use it to inject a coordinate's version, which an
+     * earlier alignment supersedes.
      *
      * <p>
      * The reported version is also a rewrite key: the previous alignment wrote it into the build files, so those sites
@@ -784,6 +785,15 @@ public class Cli implements Callable<Integer> {
         List<AlignmentTarget> result = new ArrayList<>();
         for (AlignmentTarget t : targets) {
             String ga = t.groupId + ":" + t.artifactId;
+            if (t.fromVersionOverride) {
+                logger.info(
+                        "Ignoring the existing {} for '{}': {} takes precedence.",
+                        ALIGNMENT_REPORT_FILE_NAME,
+                        ga,
+                        PROP_VERSION_OVERRIDE);
+                result.add(t);
+                continue;
+            }
             String existing = existingVersions.get(ga);
             String current = t.base != null ? t.base : String.join(", ", t.literals);
             if (existing == null) {
@@ -809,8 +819,7 @@ public class Cli implements Callable<Integer> {
                         ga);
                 Set<String> literals = new LinkedHashSet<>(t.literals);
                 literals.add(existing);
-                // Not flagged as a versionOverride even when t was: the base is now the reported version, which
-                // enforceVersionPrefix applies to (GME prefixes the reused version too).
+                // The base is now the reported version, which enforceVersionPrefix applies to (as GME does).
                 result.add(new AlignmentTarget(t.groupId, t.artifactId, literals, existing, false));
             }
         }

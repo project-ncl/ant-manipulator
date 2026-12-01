@@ -93,8 +93,7 @@ class ExistingAlignmentReportIT {
     }
 
     @Test
-    void existingVersionTakesPrecedenceOverVersionOverride() throws IOException {
-        // As in GME: the existing version replaces the lookup input, whatever the override says.
+    void versionOverrideTakesPrecedenceOverExistingVersion() throws IOException {
         File build = xalanProject();
         existingReport("xalan", "xalan", "2.6.0.rhlw-00001");
         daServer = daServer("[]");
@@ -109,8 +108,78 @@ class ExistingAlignmentReportIT {
         assertThat(exitCode).isEqualTo(0);
         daServer.verify(
                 postRequestedFor(urlEqualTo(LOOKUP))
+                        .withRequestBody(matchingJsonPath("$.artifacts[0].version", equalTo("3.0"))));
+        assertThat(report()).contains("\"version\" : \"3.0.0.n-00001\"");
+    }
+
+    @Test
+    void existingVersionTakesPrecedenceOverAlignmentVersion() throws IOException {
+        // Ant configs inject a coordinate's version with alignment.version; an earlier alignment supersedes it.
+        File build = xalanProject();
+        existingReport("xalan", "xalan", "2.6.0.rhlw-00001");
+        daServer = daServer("[]");
+
+        int exitCode = run(
+                build,
+                "-Dalignment.version=2.6.0.rhlw-00000",
+                "-DrestMode=PERSISTENT_LIGHTWELL_NOVEL",
+                "-DversionIncrementalSuffix=n",
+                "-DenforceVersionPrefix=rhlw");
+
+        assertThat(exitCode).isEqualTo(0);
+        daServer.verify(
+                postRequestedFor(urlEqualTo(LOOKUP))
                         .withRequestBody(matchingJsonPath("$.artifacts[0].version", equalTo("2.6.0.rhlw-00001"))));
         assertThat(report()).contains("\"version\" : \"2.6.0.rhlw-00001-n-00001\"");
+    }
+
+    @Test
+    void eachCoordinateStartsFromItsOwnReportedVersion() throws IOException {
+        File build = widgetAndGadgetProject("1.0", "2.0");
+        Files.write(
+                projectDir.resolve("alignmentReport.json"),
+                ("{ \"executionRoot\" : { \"groupId\" : \"org.acme\", \"artifactId\" : \"widget\","
+                        + " \"version\" : \"1.0.rhlw-00001\" }, \"modules\" : ["
+                        + " { \"gav\" : { \"groupId\" : \"org.acme\", \"artifactId\" : \"widget\", \"version\" : \"1.0.rhlw-00001\" } },"
+                        + " { \"gav\" : { \"groupId\" : \"org.acme\", \"artifactId\" : \"gadget\", \"version\" : \"2.0.rhlw-00003\" } } ] }")
+                        .getBytes(StandardCharsets.UTF_8));
+        daServer = daServer("[]");
+
+        int exitCode = novelRun(build);
+
+        assertThat(exitCode).isEqualTo(0);
+        daServer.verify(
+                postRequestedFor(urlEqualTo(LOOKUP))
+                        .withRequestBody(
+                                matchingJsonPath(
+                                        "$.artifacts[?(@.artifactId == 'widget')].version",
+                                        equalTo("1.0.rhlw-00001")))
+                        .withRequestBody(
+                                matchingJsonPath(
+                                        "$.artifacts[?(@.artifactId == 'gadget')].version",
+                                        equalTo("2.0.rhlw-00003"))));
+        assertThat(read(build)).contains("name=\"widget.version\" value=\"1.0.0.rhlw-00001-n-00001\"")
+                .contains("name=\"gadget.version\" value=\"2.0.0.rhlw-00003-n-00001\"");
+    }
+
+    @Test
+    void snapshotDeclaredVersionStartsFromTheReportedVersion() throws IOException {
+        File build = widgetAndGadgetProject("1.0-SNAPSHOT", null);
+        Files.write(
+                projectDir.resolve("alignmentReport.json"),
+                ("{ \"executionRoot\" : { \"groupId\" : \"org.acme\", \"artifactId\" : \"widget\","
+                        + " \"version\" : \"1.0.rhlw-00001\" } }").getBytes(StandardCharsets.UTF_8));
+        daServer = daServer("[]");
+
+        int exitCode = novelRun(build);
+
+        assertThat(exitCode).isEqualTo(0);
+        daServer.verify(
+                postRequestedFor(urlEqualTo(LOOKUP))
+                        .withRequestBody(matchingJsonPath("$.artifacts[0].version", equalTo("1.0.rhlw-00001"))));
+        assertThat(report()).contains("\"version\" : \"1.0.0.rhlw-00001-n-00001\"")
+                .contains("\"originalGAV\" : \"org.acme:widget:1.0-SNAPSHOT\"");
+        assertThat(read(build)).contains("name=\"widget.version\" value=\"1.0.0.rhlw-00001-n-00001\"");
     }
 
     @Test
@@ -149,12 +218,12 @@ class ExistingAlignmentReportIT {
     }
 
     @Test
-    void reportIsNotUsedWithoutASuffix() throws IOException {
-        // Without a suffix there is no DA lookup to feed, so the override is published as in GME.
+    void reportIsNotReadWithoutASuffix() throws IOException {
+        // Without a suffix there is no DA lookup to feed: the file is not read, so even an unparsable one is harmless.
         File build = xalanProject();
-        existingReport("xalan", "xalan", "2.6.0.rhlw-00001");
+        Files.write(projectDir.resolve("alignmentReport.json"), "{ not json".getBytes(StandardCharsets.UTF_8));
 
-        int exitCode = new Cli().run(
+        int overrideOnly = new Cli().run(
                 new String[] {
                         "-f",
                         build.getAbsolutePath(),
@@ -162,8 +231,26 @@ class ExistingAlignmentReportIT {
                         "-Dalignment.artifactId=xalan",
                         "-DversionOverride=3.0" });
 
-        assertThat(exitCode).isEqualTo(0);
+        assertThat(overrideOnly).isEqualTo(0);
         assertThat(report()).contains("\"version\" : \"3.0\"");
+    }
+
+    @Test
+    void reportIsNotReadForAPrefixOnlyRun() throws IOException {
+        File build = xalanProject();
+        Files.write(projectDir.resolve("alignmentReport.json"), "{ not json".getBytes(StandardCharsets.UTF_8));
+
+        int exitCode = new Cli().run(
+                new String[] {
+                        "-f",
+                        build.getAbsolutePath(),
+                        "-Dalignment.groupId=xalan",
+                        "-Dalignment.artifactId=xalan",
+                        "-Dalignment.version=2.6.0",
+                        "-DenforceVersionPrefix=rhlw" });
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(report()).contains("\"version\" : \"2.6.0.rhlw-00000\"");
     }
 
     @Test
@@ -214,6 +301,46 @@ class ExistingAlignmentReportIT {
                         + "  </target>\n"
                         + "</project>\n").getBytes(StandardCharsets.UTF_8));
         return path.toFile();
+    }
+
+    /** {@code org.acme:widget} (and {@code org.acme:gadget} when its version is given) declared by pom templates. */
+    private File widgetAndGadgetProject(String widgetVersion, String gadgetVersion) throws IOException {
+        Files.createDirectories(projectDir.resolve("src/maven"));
+        StringBuilder props = new StringBuilder(
+                "  <property name=\"widget.version\" value=\"" + widgetVersion + "\"/>\n");
+        pomTemplate("widget");
+        if (gadgetVersion != null) {
+            pomTemplate("gadget");
+            props.append("  <property name=\"gadget.version\" value=\"").append(gadgetVersion).append("\"/>\n");
+        }
+        Path path = projectDir.resolve("build.xml");
+        Files.write(
+                path,
+                ("<project name=\"widget\" default=\"all\">\n" + props + "  <target name=\"all\"/>\n</project>\n")
+                        .getBytes(StandardCharsets.UTF_8));
+        return path.toFile();
+    }
+
+    private void pomTemplate(String artifactId) throws IOException {
+        Files.write(
+                projectDir.resolve("src/maven/" + artifactId + ".pom"),
+                ("<project>\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>org.acme</groupId>\n  <artifactId>"
+                        + artifactId
+                        + "</artifactId>\n  <version>${" + artifactId + ".version}</version>\n</project>\n")
+                        .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** A LIGHTWELL_NOVEL run on a project that declares its own coordinates (no alignment.* injection). */
+    private int novelRun(File build) {
+        return new Cli().run(
+                new String[] {
+                        "-f",
+                        build.getAbsolutePath(),
+                        "-DrestURL=http://localhost:" + daServer.port(),
+                        "-DrestMode=PERSISTENT_LIGHTWELL_NOVEL",
+                        "-DversionIncrementalSuffix=n",
+                        "-DversionIncrementalSuffixPadding=5",
+                        "-DenforceVersionPrefix=rhlw" });
     }
 
     private void existingReport(String groupId, String artifactId, String version) throws IOException {
