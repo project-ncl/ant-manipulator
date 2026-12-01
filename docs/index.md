@@ -65,7 +65,8 @@ java -jar ant-manipulation-cli.jar -f /path/to/build.xml \
 REST/DA and version keys match PME/GME verbatim. As in PME, version modification is **opt-in**: the
 rewrite only happens when a versioning option (`versionIncrementalSuffix`, `versionOverride` or
 `enforceVersionPrefix`) is configured, and a DA lookup (which needs `restURL`) only happens when
-`versionIncrementalSuffix` is configured. There is no default suffix.
+`versionIncrementalSuffix` is configured. There is no default suffix. An `alignmentReport.json` already in the tree is reused as the DA lookup input
+([details](guide/version-manip.html#reusing-an-existing-alignment-report)), as GME does with `manipulation.json`.
 
 | Property | Description | Default |
 | --- | --- | --- |

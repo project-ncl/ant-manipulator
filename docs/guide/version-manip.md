@@ -164,6 +164,29 @@ same value as the override is left alone.
 | Needs a coordinate to be injected | No | Yes (ignored with a warning otherwise) |
 | Precedence | Lower | Higher: wins for its coordinate when both are set |
 
+## Reusing an existing alignment report
+
+When the tree already contains an `alignmentReport.json` beside the build file (written by an earlier alignment
+the tree is built on, e.g. a LIGHTWELL_NOVEL build on a LIGHTWELL base), each coordinate it lists is looked up in
+DA from its reported version instead of the version the build declares. DA then computes the next increment from
+the already-aligned base. This mirrors GME, which does the same with an existing `manipulation.json` (NCL-9971).
+
+```bash
+# alignmentReport.json in the tree: xalan:xalan 2.6.0.rhlw-00001
+-DenforceVersionPrefix=rhlw -DversionIncrementalSuffix=n
+# DA is asked about 2.6.0.rhlw-00001  →  2.6.0.rhlw-00001-n-00001 (not 2.6.0.rhlw-00000-n-00001)
+```
+
+* It needs no option: the file being there is enough. It is read before anything is written, and a file that
+  cannot be parsed fails the run with exit code `10` before any file is modified.
+* It only changes the DA lookup input, so it applies with `versionIncrementalSuffix` and is ignored without it.
+* As in GME, it takes precedence over `versionOverride`, and also over `alignment.version`.
+  `enforceVersionPrefix` still applies (a version that already carries the reference is unchanged).
+* A coordinate the report does not list, or lists with a blank version, keeps its own starting version and a
+  warning is logged.
+* Definition sites holding the reported version (written there by the earlier alignment) are rewritten to the
+  new version, as well as the declared ones. The report's `originalGAV` keeps the declared version.
+
 ## Enforce Version Prefix
 
 `enforceVersionPrefix` mirrors PME's property of the same name. It names a reference (for example `rhlw`)

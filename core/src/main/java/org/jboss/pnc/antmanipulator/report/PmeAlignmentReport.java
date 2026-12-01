@@ -4,9 +4,11 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -17,6 +19,7 @@ import org.jboss.pnc.antmanipulator.gav.CorrelatedGav;
 import org.jboss.pnc.antmanipulator.gav.GavCorrelator;
 import org.jboss.pnc.antmanipulator.gav.ResolvedGav;
 import org.jboss.pnc.antmanipulator.gav.VersionReconciler;
+import org.jboss.pnc.mavenmanipulator.common.json.GAV;
 import org.jboss.pnc.mavenmanipulator.common.json.ModulesItem;
 import org.jboss.pnc.mavenmanipulator.common.json.PME;
 import org.jboss.pnc.mavenmanipulator.common.util.JSONUtils;
@@ -278,6 +281,40 @@ public final class PmeAlignmentReport {
         // every platform, matching the discovery report and keeping the output parseable by PNC/Repour.
         Files.write(file.toPath(), JSONUtils.jsonToString(report).getBytes(StandardCharsets.UTF_8));
         return file;
+    }
+
+    /**
+     * The version of every coordinate in an existing report (execution root, then modules), keyed by
+     * {@code groupId:artifactId}. A blank version maps to {@code ""} so the caller can tell it from a missing entry.
+     *
+     * @return an empty map when {@code file} does not exist
+     * @throws IOException if the file exists but cannot be parsed
+     */
+    public static Map<String, String> readVersions(File file) throws IOException {
+        Map<String, String> versions = new LinkedHashMap<>();
+        if (!file.isFile()) {
+            return versions;
+        }
+        PME report = JSONUtils.fileToJSON(file);
+        List<GAV> gavs = new ArrayList<>();
+        if (report.getGav() != null) {
+            gavs.add(report.getGav());
+        }
+        if (report.getModules() != null) {
+            for (ModulesItem module : report.getModules()) {
+                if (module != null && module.getGav() != null) {
+                    gavs.add(module.getGav());
+                }
+            }
+        }
+        for (GAV gav : gavs) {
+            if (isBlank(gav.getGroupId()) || isBlank(gav.getArtifactId())) {
+                continue;
+            }
+            String version = gav.getVersion() == null ? "" : gav.getVersion().trim();
+            versions.putIfAbsent(gav.getGroupId().trim() + ":" + gav.getArtifactId().trim(), version);
+        }
+        return versions;
     }
 
     private static final class Realignment {

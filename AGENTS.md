@@ -93,6 +93,12 @@ See `CONTRIBUTING.md` for the full list; the ones most load-bearing for agents:
   except a `versionOverride`: last in the DA lookup version, and before grouping/calculation. `-SNAPSHOT` and
   `versionSuffixStrip` dev markers are removed first (`VersionIncrementer.prefixStartingVersion`); otherwise a dev
   marker is no longer trailing once the prefix is appended and survives. The declared literal stays the rewrite key.
+- **Existing `alignmentReport.json`** (GME NCL-9971, existing `manipulation.json`): read before anything is written
+  (`PmeAlignmentReport.readVersions`); for the DA lookup only (suffix configured), each coordinate it lists starts
+  from its reported version (`Cli.reuseExistingVersions`). As in GME it beats `versionOverride` (and
+  `alignment.version`), `enforceVersionPrefix` still applies, a missing entry or blank version warns and keeps the
+  declared version, and the report never creates coordinates. Unlike GME, the reported version is also a rewrite key,
+  since AME rewrites build files in place. An unparsable report fails fast (exit 10).
   PNC passes `rhlw` for LIGHTWELL_NOVEL builds; without it the version fails promotion.
 
 ## Submitting changes
