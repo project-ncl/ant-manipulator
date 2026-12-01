@@ -299,6 +299,106 @@ class VersionOverrideIT {
     }
 
     @Test
+    void versionOverrideReachesEveryModuleSharingOneVersionProperty() throws IOException {
+        File build = multiModuleProject(
+                "  <property name=\"version\" value=\"1.0\" />\n",
+                "${version}",
+                "${version}",
+                "${version}");
+
+        int exitCode = new Cli().run(
+                new String[] { "-f", build.getAbsolutePath(), "-DversionOverride=3.1.0.Final" });
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(readFile(build)).contains("<property name=\"version\" value=\"3.1.0.Final\" />");
+        String report = readFile(projectDir.resolve("alignmentReport.json").toFile());
+        for (String module : new String[] { "core", "api", "cli" }) {
+            assertThat(report).contains("\"originalGAV\" : \"org.acme:" + module + ":1.0\"");
+        }
+        assertThat(report).doesNotContain("\"version\" : \"1.0\"");
+    }
+
+    @Test
+    void versionOverrideCollapsesModulesWithDifferentVersionsAndPropertiesToOne() throws IOException {
+        // Modules declared under different versions, through different properties, all end up on the override.
+        File build = multiModuleProject(
+                "  <property name=\"core.version\" value=\"1.0\" />\n"
+                        + "  <property name=\"api.version\" value=\"1.5\" />\n"
+                        + "  <property name=\"cli.version\" value=\"2.0\" />\n",
+                "${core.version}",
+                "${api.version}",
+                "${cli.version}");
+
+        int exitCode = new Cli().run(
+                new String[] { "-f", build.getAbsolutePath(), "-DversionOverride=3.1.0.Final" });
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(readFile(build))
+                .contains("<property name=\"core.version\" value=\"3.1.0.Final\" />")
+                .contains("<property name=\"api.version\" value=\"3.1.0.Final\" />")
+                .contains("<property name=\"cli.version\" value=\"3.1.0.Final\" />");
+    }
+
+    @Test
+    void versionOverrideWithSuffixGivesEveryModuleItsOwnLookupFromTheOverride() throws IOException {
+        File build = multiModuleProject(
+                "  <property name=\"core.version\" value=\"1.0\" />\n"
+                        + "  <property name=\"api.version\" value=\"1.5\" />\n"
+                        + "  <property name=\"cli.version\" value=\"2.0\" />\n",
+                "${core.version}",
+                "${api.version}",
+                "${cli.version}");
+        daServer = stubFirstBuildDaServer();
+
+        int exitCode = new Cli().run(
+                new String[] {
+                        "-f",
+                        build.getAbsolutePath(),
+                        "-DrestURL=" + daBaseUrl(),
+                        "-DversionIncrementalSuffix=redhat",
+                        "-DversionOverride=3.1.0.Final" });
+
+        assertThat(exitCode).isEqualTo(0);
+        // One batched lookup asks about all three modules, each at the override and never at a declared version.
+        daServer.verify(1, postRequestedFor(urlEqualTo(LOOKUP)));
+        String lookup = daServer.findAll(postRequestedFor(urlEqualTo(LOOKUP))).get(0).getBodyAsString();
+        assertThat(lookup.split("\"version\"\\s*:\\s*\"3\\.1\\.0\\.Final\"", -1)).hasSize(4); // 3 occurrences
+        assertThat(lookup).contains("\"core\"").contains("\"api\"").contains("\"cli\"");
+        assertThat(lookup).doesNotContain("\"1.0\"").doesNotContain("\"1.5\"").doesNotContain("\"2.0\"");
+        assertThat(readFile(build))
+                .contains("<property name=\"core.version\" value=\"3.1.0.Final-redhat-00001\" />")
+                .contains("<property name=\"api.version\" value=\"3.1.0.Final-redhat-00001\" />")
+                .contains("<property name=\"cli.version\" value=\"3.1.0.Final-redhat-00001\" />");
+    }
+
+    @Test
+    void versionOverrideRewritesEveryJacksonModule() throws IOException, URISyntaxException {
+        // The real 8-artifact fixture: all modules share one @VERSION@ (1.9.11) in the build file.
+        FixtureCopier.copyResourceDir("jackson-1-1.9.11", projectDir);
+        File build = projectDir.resolve("build.xml").toFile();
+        assertThat(readFile(build)).contains("1.9.11");
+
+        int exitCode = new Cli().run(
+                new String[] { "-f", build.getAbsolutePath(), "-DversionOverride=1.9.13.Final" });
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(readFile(build)).contains("value=\"1.9.13.Final\"").doesNotContain("value=\"1.9.11\"");
+        String report = readFile(projectDir.resolve("alignmentReport.json").toFile());
+        for (String artifact : new String[] {
+                "jackson-core-asl",
+                "jackson-core-lgpl",
+                "jackson-jaxrs",
+                "jackson-mapper-asl",
+                "jackson-mapper-lgpl",
+                "jackson-mrbean",
+                "jackson-smile",
+                "jackson-xc" }) {
+            assertThat(report).contains("org.codehaus.jackson:" + artifact + ":1.9.11");
+        }
+        assertThat(report).doesNotContain("\"version\" : \"1.9.11\"");
+    }
+
+    @Test
     void versionOverrideAppliesToEveryDiscoveredCoordinateWithoutDa() throws IOException {
         File build = widgetProject();
 
@@ -396,6 +496,29 @@ class VersionOverrideIT {
                 "<project name=\"widget\" default=\"all\">\n"
                         + "  <property name=\"widget.version\" value=\"1.0\" />\n"
                         + extraBuildLines
+                        + "  <target name=\"all\" />\n"
+                        + "</project>\n");
+    }
+
+    /** Three modules (core, api, cli) of {@code org.acme}, each pom's version given by the matching argument. */
+    private File multiModuleProject(String buildProperties, String coreVersion, String apiVersion, String cliVersion)
+            throws IOException {
+        Files.createDirectories(projectDir.resolve("src/maven"));
+        String[][] modules = { { "core", coreVersion }, { "api", apiVersion }, { "cli", cliVersion } };
+        for (String[] module : modules) {
+            write(
+                    projectDir.resolve("src/maven/" + module[0] + ".pom"),
+                    "<project>\n"
+                            + "  <modelVersion>4.0.0</modelVersion>\n"
+                            + "  <groupId>org.acme</groupId>\n"
+                            + "  <artifactId>" + module[0] + "</artifactId>\n"
+                            + "  <version>" + module[1] + "</version>\n"
+                            + "</project>\n");
+        }
+        return write(
+                projectDir.resolve("build.xml"),
+                "<project name=\"multi\" default=\"all\">\n"
+                        + buildProperties
                         + "  <target name=\"all\" />\n"
                         + "</project>\n");
     }
