@@ -18,6 +18,7 @@ import org.jboss.pnc.antmanipulator.gav.CorrelatedGav;
 import org.jboss.pnc.antmanipulator.gav.GavCorrelator;
 import org.jboss.pnc.antmanipulator.gav.GavResolver;
 import org.jboss.pnc.antmanipulator.gav.ResolvedGav;
+import org.jboss.pnc.antmanipulator.gav.ResolvedGav.SourceKind;
 import org.jboss.pnc.antmanipulator.gav.VersionReconciler;
 import org.jboss.pnc.antmanipulator.gav.VersionRewriter;
 import org.jboss.pnc.antmanipulator.groovy.GroovyScriptRunner;
@@ -643,6 +644,13 @@ public class Cli implements Callable<Integer> {
      * (a tokenised version contributes whatever it reconciles to; an unresolved one contributes nothing). Each gets
      * its {@code base} version: {@code alignment.version} when it is the injected coordinate, else
      * {@code versionOverride}, else none.
+     *
+     * <p>
+     * The literals are the versions the build <em>declares</em>, as they are the rewrite keys. An explicit
+     * {@code alignment.version} is a starting version, not a declared one, so it is left out whenever anything is
+     * declared; otherwise every unrelated property that merely shares its value would be rewritten too. It is only
+     * used as the literal when it is the sole version (a coordinate the build never declares, e.g. Xalan). A
+     * version borrowed from the root build file's properties is a real declaration and is kept.
      */
     private List<AlignmentTarget> alignmentTargets(
             List<CorrelatedGav> artifacts,
@@ -653,23 +661,29 @@ public class Cli implements Callable<Integer> {
             if (isBlank(artifact.getGroupId()) || isBlank(artifact.getArtifactId())) {
                 continue; // can't be aligned
             }
+            String injected = injectedVersionFor(artifact.getGroupId(), artifact.getArtifactId());
             Set<String> literals = new LinkedHashSet<>();
+            Set<String> injectedLiterals = new LinkedHashSet<>();
             for (ResolvedGav f : artifact.getFindings()) {
                 String version = f.getVersion();
                 if (version == null) {
                     continue;
                 }
+                boolean explicitInjection = injected != null && f.getKind() == SourceKind.OVERRIDE;
+                Set<String> target = explicitInjection ? injectedLiterals : literals;
                 if (f.hasUnresolvedVersion()) {
-                    literals.addAll(reconciler.reconcile(version).getResolved());
+                    target.addAll(reconciler.reconcile(version).getResolved());
                 } else {
-                    literals.add(version);
+                    target.add(version);
                 }
+            }
+            if (literals.isEmpty()) {
+                literals = injectedLiterals;
             }
             if (literals.isEmpty()) {
                 continue;
             }
 
-            String injected = injectedVersionFor(artifact.getGroupId(), artifact.getArtifactId());
             String base = injected != null ? injected : override;
             if (injected != null && override != null) {
                 logger.debug(
