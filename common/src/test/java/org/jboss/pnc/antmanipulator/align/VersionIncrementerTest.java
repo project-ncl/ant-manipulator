@@ -12,6 +12,7 @@ import org.jboss.pnc.mavenmanipulator.common.exception.ManipulationException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -410,6 +411,54 @@ class VersionIncrementerTest {
         void overrideAsBaseVersionIncrementsTheLatestDaBuild() throws ManipulationException {
             assertThat(incrementer.nextVersion("1.2.0.Final", "1.2.0.Final-redhat-00001").getNewVersion())
                     .isEqualTo("1.2.0.Final-redhat-00002");
+        }
+    }
+
+    /** {@code enforceVersionPrefix}, matching PME's {@code VersionCalculator.enforceVersionPrefix}. */
+    @Nested
+    class EnforceVersionPrefix {
+
+        @ParameterizedTest
+        @CsvSource({
+                "2.6.0, 2.6.0.rhlw-00000",
+                "4.9, 4.9.rhlw-00000",
+                "1.0-SNAPSHOT, 1.0.rhlw-00000-SNAPSHOT",
+                "1.2-beta1, 1.2-beta1-rhlw-00000",
+                "1.0.0.Final, 1.0.0.Final-rhlw-00000" })
+        void referenceIsAppendedWhenAbsent(String version, String expected) {
+            assertThat(VersionIncrementer.enforceVersionPrefix(version, "rhlw", 5)).isEqualTo(expected);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "2.6.0.rhlw-00000", "2.6.0.rhlw-00003", "1.0-rhlw-1", "2.6.0.rhlw-00000-n-00004" })
+        void versionAlreadyCarryingTheReferenceIsUnchanged(String version) {
+            assertThat(VersionIncrementer.enforceVersionPrefix(version, "rhlw", 5)).isEqualTo(version);
+        }
+
+        @Test
+        void referenceWithoutASerialIsNotTreatedAsPresent() {
+            assertThat(VersionIncrementer.enforceVersionPrefix("1.0.rhlw", "rhlw", 5)).isEqualTo("1.0.rhlw-00000");
+        }
+
+        @Test
+        void paddingControlsTheZeroSerial() {
+            assertThat(VersionIncrementer.enforceVersionPrefix("2.6.0", "rhlw", 3)).isEqualTo("2.6.0.rhlw-000");
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = { "   " })
+        void blankReferenceIsANoOp(String prefix) {
+            assertThat(VersionIncrementer.enforceVersionPrefix("2.6.0", prefix, 5)).isEqualTo("2.6.0");
+        }
+
+        @Test
+        void prefixedVersionGetsTheIncrementalSuffixOnTop() throws ManipulationException {
+            VersionIncrementer novel = new VersionIncrementer("n", 5);
+            String start = VersionIncrementer.enforceVersionPrefix("2.6.0", "rhlw", 5);
+            assertThat(novel.nextVersion(start, null).getNewVersion()).isEqualTo("2.6.0.rhlw-00000-n-00001");
+            assertThat(novel.nextVersion(start, "2.6.0.rhlw-00000-n-00003").getNewVersion())
+                    .isEqualTo("2.6.0.rhlw-00000-n-00004");
         }
     }
 

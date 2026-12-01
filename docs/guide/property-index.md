@@ -13,6 +13,7 @@ where each property is described in detail.
 | `alignment.groupId` | Inject or override the group ID | [index.html#-d-properties](../index.html#-d-properties) |
 | `alignment.version` | Version for the injected coordinate; also the starting version when that coordinate is declared by the build | [index.html#-d-properties](../index.html#-d-properties) |
 | `discoveryReportJSONOutputFile` | Our own pre-alignment discovery report output path | [report.html#discovery-report](report.html#discovery-report) |
+| `enforceVersionPrefix` | Reference (e.g. `rhlw`) a starting version must carry; `<ref>-00000` is appended when absent | [version-manip.html#enforce-version-prefix](version-manip.html#enforce-version-prefix) |
 | `groovyScripts` | Comma-separated list of Groovy scripts to run for edge cases | [groovy.html#configuring-scripts](groovy.html#configuring-scripts) |
 | `reportJSONOutputFile` | PME-shaped `alignmentReport.json` output path | [report.html#pme-alignment-report](report.html#pme-alignment-report) |
 | `reportJsonUnchanged` | Write `reportJSONOutputFile` even when nothing was realigned, listing every discovered artifact with a resolvable concrete version as unchanged | [report.html#pme-alignment-report](report.html#pme-alignment-report) |

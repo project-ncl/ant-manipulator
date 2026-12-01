@@ -164,6 +164,36 @@ same value as the override is left alone.
 | Needs a coordinate to be injected | No | Yes (ignored with a warning otherwise) |
 | Precedence | Lower | Higher: wins for its coordinate when both are set |
 
+## Enforce Version Prefix
+
+`enforceVersionPrefix` mirrors PME's property of the same name. It names a reference (for example `rhlw`)
+that every starting version must carry. When a version does not already contain it, `<reference>-00000`
+is appended (zero-padded to `versionIncrementalSuffixPadding`) before the DA lookup and before the
+suffix is computed.
+
+| Property | Description | Default |
+| --- | --- | --- |
+| `enforceVersionPrefix` | Reference a starting version must carry | — (none) |
+
+```bash
+-DenforceVersionPrefix=rhlw -DversionIncrementalSuffix=n
+# 2.6.0             →  2.6.0.rhlw-00000-n-00001   (DA is asked about 2.6.0.rhlw-00000)
+# 2.6.0.rhlw-00000  →  2.6.0.rhlw-00000-n-00001   (already carries the reference)
+```
+
+PNC passes `-DenforceVersionPrefix=rhlw` for LIGHTWELL_NOVEL builds, whose promotion requires versions
+like `<v>.rhlw-NNNNN-n-NNNNN`.
+
+* The reference counts as present when it appears anywhere in the version, preceded by `.` or `-` and
+  followed by `-` and digits (`1.0.rhlw-00003`, `1.0-rhlw-1`).
+* It applies to versions declared by the build and to `alignment.version`, but **not** to
+  `versionOverride`, as in PME.
+* The declared definition sites are still the ones rewritten, and the
+  [alignment report](report.html#pme-alignment-report) keeps the declared version as `originalGAV`.
+* On its own (no `versionIncrementalSuffix`) it enables version modification, as in PME: the result is
+  the prefixed, normalised version (`1.0` → `1.0.0.rhlw-00000`) and no DA lookup happens.
+* A blank value is ignored. It is ignored when `versionModification=false`.
+
 ## Version Increment Padding
 
 The serial number is zero-padded to a fixed width.
