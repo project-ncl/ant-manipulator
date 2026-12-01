@@ -177,11 +177,15 @@ the already-aligned base. This mirrors GME, which does the same with an existing
 # DA is asked about 2.6.0.rhlw-00001  →  2.6.0.rhlw-00001-n-00001 (not 2.6.0.rhlw-00000-n-00001)
 ```
 
-* It needs no option: the file being there is enough. It is read before anything is written, and a file that
-  cannot be parsed fails the run with exit code `10` before any file is modified.
-* It only changes the DA lookup input, so it applies with `versionIncrementalSuffix` and is ignored without it.
-* As in GME, it takes precedence over `versionOverride`, and also over `alignment.version`.
-  `enforceVersionPrefix` still applies (a version that already carries the reference is unchanged).
+* It needs no option: the file being there is enough.
+* It is only used with a DA lookup (`versionIncrementalSuffix` and `restURL`). Without one it is not read at
+  all. When it is used, a file that cannot be parsed fails the run with exit code `10` before any file is
+  modified.
+* `versionOverride` wins: a coordinate that starts from the override ignores the report, for the lookup and the
+  calculation, and the reported version is not a rewrite key for it. GME publishes from the override too.
+* The report wins over `alignment.version`: Ant configs use `alignment.version` to inject a coordinate's
+  version, and an earlier alignment supersedes it.
+* `enforceVersionPrefix` still applies (a version that already carries the reference is unchanged).
 * A coordinate the report does not list, or lists with a blank version, keeps its own starting version and a
   warning is logged.
 * Definition sites holding the reported version (written there by the earlier alignment) are rewritten to the

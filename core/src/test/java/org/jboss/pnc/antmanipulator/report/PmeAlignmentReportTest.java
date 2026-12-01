@@ -3,6 +3,7 @@ package org.jboss.pnc.antmanipulator.report;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
@@ -15,6 +16,7 @@ import org.jboss.pnc.antmanipulator.gav.ResolvedGav;
 import org.jboss.pnc.antmanipulator.gav.ResolvedGav.Confidence;
 import org.jboss.pnc.antmanipulator.gav.ResolvedGav.SourceKind;
 import org.jboss.pnc.antmanipulator.gav.VersionReconciler;
+import org.jboss.pnc.mavenmanipulator.common.json.GAV;
 import org.jboss.pnc.mavenmanipulator.common.json.PME;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -404,41 +406,80 @@ class PmeAlignmentReportTest {
     }
 
     @Test
-    void readVersionsListsExecutionRootAndModules(@TempDir java.nio.file.Path dir) throws Exception {
-        File file = dir.resolve("alignmentReport.json").toFile();
-        Files.write(
-                file.toPath(),
-                ("{ \"executionRoot\" : { \"groupId\" : \"xalan\", \"artifactId\" : \"xalan\","
+    void readVersionsListsExecutionRootAndModules() throws Exception {
+        File file = writeReport(
+                "{ \"executionRoot\" : { \"groupId\" : \"xalan\", \"artifactId\" : \"xalan\","
                         + " \"version\" : \"2.6.0.rhlw-00001\", \"originalGAV\" : \"xalan:xalan:2.6.0\" },"
                         + " \"modules\" : [ { \"gav\" : { \"groupId\" : \"xalan\", \"artifactId\" : \"xalan\","
                         + " \"version\" : \"2.6.0.rhlw-00001\" } },"
                         + " { \"gav\" : { \"groupId\" : \"xalan\", \"artifactId\" : \"serializer\","
-                        + " \"version\" : \"2.6.0.rhlw-00002\" } } ] }")
-                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        + " \"version\" : \"2.6.0.rhlw-00002\" } } ] }");
 
-        Map<String, String> versions = PmeAlignmentReport.readVersions(file);
-
-        assertThat(versions).containsExactly(
+        assertThat(PmeAlignmentReport.readVersions(file)).containsExactly(
                 Map.entry("xalan:xalan", "2.6.0.rhlw-00001"),
                 Map.entry("xalan:serializer", "2.6.0.rhlw-00002"));
     }
 
     @Test
-    void readVersionsOfMissingFileIsEmpty(@TempDir java.nio.file.Path dir) throws Exception {
-        assertThat(PmeAlignmentReport.readVersions(dir.resolve("alignmentReport.json").toFile())).isEmpty();
+    void readVersionsOfMissingFileIsEmpty() throws Exception {
+        assertThat(PmeAlignmentReport.readVersions(new File(tempDir, "alignmentReport.json"))).isEmpty();
     }
 
     @Test
-    void readVersionsRoundTripsAWrittenReport(@TempDir java.nio.file.Path dir) throws Exception {
+    void readVersionsRoundTripsAWrittenReport() throws Exception {
         PME report = new PME();
-        org.jboss.pnc.mavenmanipulator.common.json.GAV gav = new org.jboss.pnc.mavenmanipulator.common.json.GAV();
+        GAV gav = new GAV();
         gav.setGroupId("org.acme");
         gav.setArtifactId("widget");
         gav.setVersion("1.0.rhlw-00003");
         report.setGav(gav);
-        File file = PmeAlignmentReport.writeTo(report, dir.resolve("alignmentReport.json").toFile());
+        File file = PmeAlignmentReport.writeTo(report, new File(tempDir, "alignmentReport.json"));
 
         assertThat(PmeAlignmentReport.readVersions(file))
                 .containsExactly(Map.entry("org.acme:widget", "1.0.rhlw-00003"));
+    }
+
+    @Test
+    void readVersionsMapsABlankVersionToEmpty() throws Exception {
+        File file = writeReport(
+                "{ \"executionRoot\" : { \"groupId\" : \"xalan\", \"artifactId\" : \"xalan\", \"version\" : \"\" } }");
+
+        assertThat(PmeAlignmentReport.readVersions(file)).containsExactly(Map.entry("xalan:xalan", ""));
+    }
+
+    @Test
+    void readVersionsSkipsAModuleWithoutGav() throws Exception {
+        File file = writeReport(
+                "{ \"modules\" : [ { \"properties\" : { } },"
+                        + " { \"gav\" : { \"groupId\" : \"org.acme\", \"artifactId\" : \"widget\", \"version\" : \"1.0\" } } ] }");
+
+        assertThat(PmeAlignmentReport.readVersions(file)).containsExactly(Map.entry("org.acme:widget", "1.0"));
+    }
+
+    @Test
+    void readVersionsKeepsTheExecutionRootWhenAModuleRepeatsIt() throws Exception {
+        File file = writeReport(
+                "{ \"executionRoot\" : { \"groupId\" : \"org.acme\", \"artifactId\" : \"widget\", \"version\" : \"1.0.rhlw-00002\" },"
+                        + " \"modules\" : [ { \"gav\" : { \"groupId\" : \"org.acme\", \"artifactId\" : \"widget\","
+                        + " \"version\" : \"1.0.rhlw-00001\" } } ] }");
+
+        assertThat(PmeAlignmentReport.readVersions(file))
+                .containsExactly(Map.entry("org.acme:widget", "1.0.rhlw-00002"));
+    }
+
+    @Test
+    void readVersionsTrimsCoordinatesAndVersions() throws Exception {
+        File file = writeReport(
+                "{ \"executionRoot\" : { \"groupId\" : \" org.acme \", \"artifactId\" : \" widget \","
+                        + " \"version\" : \" 1.0.rhlw-00001 \" } }");
+
+        assertThat(PmeAlignmentReport.readVersions(file))
+                .containsExactly(Map.entry("org.acme:widget", "1.0.rhlw-00001"));
+    }
+
+    private File writeReport(String json) throws Exception {
+        File file = new File(tempDir, "alignmentReport.json");
+        Files.write(file.toPath(), json.getBytes(StandardCharsets.UTF_8));
+        return file;
     }
 }
