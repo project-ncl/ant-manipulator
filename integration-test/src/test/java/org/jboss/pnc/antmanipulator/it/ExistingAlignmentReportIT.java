@@ -130,6 +130,25 @@ class ExistingAlignmentReportIT {
     }
 
     @Test
+    void blankReportedVersionKeepsItsOwnVersion() throws IOException {
+        File build = xalanProject();
+        existingReport("xalan", "xalan", "");
+        daServer = daServer("[]");
+
+        int exitCode = run(
+                build,
+                "-DrestMode=PERSISTENT_LIGHTWELL_NOVEL",
+                "-DversionIncrementalSuffix=n",
+                "-DenforceVersionPrefix=rhlw");
+
+        assertThat(exitCode).isEqualTo(0);
+        daServer.verify(
+                postRequestedFor(urlEqualTo(LOOKUP))
+                        .withRequestBody(matchingJsonPath("$.artifacts[0].version", equalTo("2.6.0.rhlw-00000"))));
+        assertThat(report()).contains("\"version\" : \"2.6.0.rhlw-00000-n-00001\"");
+    }
+
+    @Test
     void reportIsNotUsedWithoutASuffix() throws IOException {
         // Without a suffix there is no DA lookup to feed, so the override is published as in GME.
         File build = xalanProject();

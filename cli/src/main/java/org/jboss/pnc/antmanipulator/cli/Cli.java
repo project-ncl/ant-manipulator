@@ -809,6 +809,8 @@ public class Cli implements Callable<Integer> {
                         ga);
                 Set<String> literals = new LinkedHashSet<>(t.literals);
                 literals.add(existing);
+                // Not flagged as a versionOverride even when t was: the base is now the reported version, which
+                // enforceVersionPrefix applies to (GME prefixes the reused version too).
                 result.add(new AlignmentTarget(t.groupId, t.artifactId, literals, existing, false));
             }
         }
