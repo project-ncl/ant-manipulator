@@ -197,6 +197,16 @@ public class Cli implements Callable<Integer> {
             return 10;
         }
 
+        // A blank enforceVersionPrefix is ignored and does not enable versioning (a deliberate deviation from PME,
+        // which enables versioning for any non-null value and then does nothing). Say so rather than stay silent.
+        if (properties.getProperty(PROP_ENFORCE_VERSION_PREFIX) != null && enforcedVersionPrefix() == null) {
+            logger.warn(
+                    "{} is empty and is ignored: it does not enable version modification. Provide a value (e.g. "
+                            + "-D{}=rhlw) or omit the property.",
+                    PROP_ENFORCE_VERSION_PREFIX,
+                    PROP_ENFORCE_VERSION_PREFIX);
+        }
+
         // Groovy scripts (-DgroovyScripts=...), as in PME/GME: FIRST-stage scripts run before anything is read,
         // so they may edit build files on disk; LAST-stage scripts run after the versions are rewritten.
         final String restUrl = properties.getProperty(PROP_REST_URL);
@@ -546,6 +556,21 @@ public class Cli implements Callable<Integer> {
                 : properties.getProperty(PROP_VERSION_OVERRIDE).trim();
         final boolean suffixConfigured = properties.getProperty(PROP_VERSION_INCREMENTAL_SUFFIX) != null;
 
+        // Parsed once, before any lookup or rewrite, so a bad value fails fast instead of deep in the computation.
+        final int padding;
+        try {
+            padding = intProp(PROP_VERSION_INCREMENTAL_SUFFIX_PADDING, VersionIncrementer.DEFAULT_PADDING);
+        } catch (NumberFormatException e) {
+            logger.error(
+                    "Invalid {}: '{}' is not a number.",
+                    PROP_VERSION_INCREMENTAL_SUFFIX_PADDING,
+                    properties.getProperty(PROP_VERSION_INCREMENTAL_SUFFIX_PADDING));
+            return null;
+        }
+        final String devMarkers = properties
+                .getProperty(PROP_VERSION_SUFFIX_STRIP, VersionIncrementer.DEFAULT_DEV_MARKERS);
+        final VersionPrefixer prefixer = new VersionPrefixer(enforcedVersionPrefix(), padding, devMarkers);
+
         if (suffixConfigured && translator == null) {
             if (override != null) {
                 // Publishing the override without the requested suffix would be a silent surprise.
@@ -590,11 +615,11 @@ public class Cli implements Callable<Integer> {
             }
         }
 
-        if (enforcedVersionPrefix() != null) {
+        if (prefixer.prefix != null) {
             logger.info(
                     "Enforcing version prefix {}: starting versions without it are aligned as <version>.{}-<serial>",
-                    enforcedVersionPrefix(),
-                    enforcedVersionPrefix());
+                    prefixer.prefix,
+                    prefixer.prefix);
         }
 
         if (!suffixConfigured) {
@@ -603,7 +628,7 @@ public class Cli implements Callable<Integer> {
                 for (String start : t.startingVersions()) {
                     final String newVersion;
                     try {
-                        newVersion = VersionIncrementer.applyOverride(withVersionPrefix(t, start));
+                        newVersion = VersionIncrementer.applyOverride(prefixer.apply(t, start));
                     } catch (ManipulationException e) {
                         logger.error(
                                 "Cannot compute a publish version for {}:{} from {}: {}",
@@ -626,14 +651,13 @@ public class Cli implements Callable<Integer> {
         // PME accepts an empty suffix (a bare counter, e.g. 1.2.0 -> 1.2.0.3), but VersionIncrementer
         // cannot produce or recognise that form, so it rejects it rather than emit malformed versions or
         // hide a likely mistake such as an empty templated value.
-        final int padding = intProp(PROP_VERSION_INCREMENTAL_SUFFIX_PADDING, VersionIncrementer.DEFAULT_PADDING);
         final VersionIncrementer incrementer;
         try {
             incrementer = new VersionIncrementer(
                     properties.getProperty(PROP_VERSION_INCREMENTAL_SUFFIX),
                     padding,
                     false,
-                    properties.getProperty(PROP_VERSION_SUFFIX_STRIP, VersionIncrementer.DEFAULT_DEV_MARKERS));
+                    devMarkers);
         } catch (IllegalArgumentException e) {
             logger.error(
                     "Invalid {}: {} Provide a value (e.g. -D{}=redhat) or omit the property.",
@@ -654,12 +678,12 @@ public class Cli implements Callable<Integer> {
         for (AlignmentTarget t : targets) {
             for (String start : t.startingVersions()) {
                 // The prefixed version drives grouping, lookup and calculation; the literal stays the rewrite key.
-                final String prefixed = withVersionPrefix(t, start);
+                final String prefixed = prefixer.apply(t, start);
                 final String key;
                 final ProjectVersionRef ref;
                 try {
                     key = incrementer.baseOf(prefixed);
-                    ref = lookupRefOf(t, start);
+                    ref = lookupRefOf(t, start, prefixer);
                 } catch (ManipulationException e) {
                     // No usable base version (e.g. a bare "SNAPSHOT"): abort rather than silently
                     // publish this coordinate under its old, unchanged version.
@@ -835,9 +859,10 @@ public class Cli implements Callable<Integer> {
      *
      * @throws ManipulationException if a file-derived version has no usable base
      */
-    private ProjectVersionRef lookupRefOf(AlignmentTarget t, String start) throws ManipulationException {
+    private static ProjectVersionRef lookupRefOf(AlignmentTarget t, String start, VersionPrefixer prefixer)
+            throws ManipulationException {
         String version = t.base != null ? start : VersionIncrementer.lookupVersionOf(start);
-        return toRef(t.groupId, t.artifactId, withVersionPrefix(t, version));
+        return toRef(t.groupId, t.artifactId, prefixer.apply(t, version));
     }
 
     /**
@@ -900,18 +925,28 @@ public class Cli implements Callable<Integer> {
     }
 
     /**
-     * {@code version} with the {@code enforceVersionPrefix} reference applied, unless the target's starting version
-     * comes from {@code versionOverride} (PME skips the prefix for an override) or no prefix is configured.
+     * Applies {@code enforceVersionPrefix} to starting versions, with the prefix, padding and dev markers read once
+     * per run. A {@code versionOverride} start is left alone (PME skips the prefix for an override); other starts
+     * lose {@code -SNAPSHOT} and dev markers before the prefix is appended
+     * ({@link VersionIncrementer#prefixStartingVersion}).
      */
-    private String withVersionPrefix(AlignmentTarget t, String version) {
-        String prefix = enforcedVersionPrefix();
-        if (prefix == null || t.fromVersionOverride) {
-            return version;
+    private static final class VersionPrefixer {
+        private final String prefix;
+        private final int padding;
+        private final String devMarkers;
+
+        private VersionPrefixer(String prefix, int padding, String devMarkers) {
+            this.prefix = prefix;
+            this.padding = padding;
+            this.devMarkers = devMarkers;
         }
-        return VersionIncrementer.enforceVersionPrefix(
-                version,
-                prefix,
-                intProp(PROP_VERSION_INCREMENTAL_SUFFIX_PADDING, VersionIncrementer.DEFAULT_PADDING));
+
+        private String apply(AlignmentTarget t, String version) {
+            if (prefix == null || t.fromVersionOverride) {
+                return version;
+            }
+            return VersionIncrementer.prefixStartingVersion(version, prefix, padding, devMarkers);
+        }
     }
 
     /**

@@ -131,6 +131,110 @@ class EnforceVersionPrefixIT {
         daServer.verify(0, postRequestedFor(urlEqualTo(LOOKUP)));
     }
 
+    @Test
+    void devMarkersAreStrippedBeforeThePrefix() throws IOException {
+        // Without stripping first, "dev" would no longer be trailing once the prefix is appended, and would survive.
+        File build = widgetProject("1.0-dev");
+        daServer = daServer("[]");
+
+        int exitCode = novelRun(build, "-DversionSuffixStrip=dev");
+
+        assertThat(exitCode).isEqualTo(0);
+        daServer.verify(
+                postRequestedFor(urlEqualTo(LOOKUP))
+                        .withRequestBody(matchingJsonPath("$.artifacts[0].version", equalTo("1.0.0.rhlw-00000"))));
+        assertThat(readFile(build)).contains("value=\"1.0.0.rhlw-00000-n-00001\"").doesNotContain("dev");
+    }
+
+    @Test
+    void snapshotLiteralIsPrefixedAndStillRewritten() throws IOException {
+        File build = widgetProject("1.0-SNAPSHOT");
+        daServer = daServer("[]");
+
+        int exitCode = novelRun(build);
+
+        assertThat(exitCode).isEqualTo(0);
+        daServer.verify(
+                postRequestedFor(urlEqualTo(LOOKUP))
+                        .withRequestBody(matchingJsonPath("$.artifacts[0].version", equalTo("1.0.0.rhlw-00000"))));
+        assertThat(readFile(build)).contains("value=\"1.0.0.rhlw-00000-n-00001\"");
+        assertThat(report()).contains("\"originalGAV\" : \"org.acme:widget:1.0-SNAPSHOT\"");
+    }
+
+    @Test
+    void literalsSharingABaseAfterPrefixingArePublishedTogether() throws IOException {
+        // widget declares 1.0 and gadget 1.0-SNAPSHOT: one publish group, from the highest DA build (gadget's).
+        File build = widgetAndGadgetProject();
+        daServer = daServer(
+                "[{\"groupId\":\"org.acme\",\"artifactId\":\"gadget\",\"version\":\"1.0.0.rhlw-00000\","
+                        + "\"latestVersion\":\"1.0.0.rhlw-00000-n-00002\"}]");
+
+        int exitCode = novelRun(build);
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(readFile(build)).contains("name=\"widget.version\" value=\"1.0.0.rhlw-00000-n-00003\"")
+                .contains("name=\"gadget.version\" value=\"1.0.0.rhlw-00000-n-00003\"");
+    }
+
+    @Test
+    void alignmentVersionIsPrefixedEvenWhenVersionOverrideIsSet() throws IOException {
+        // alignment.version wins over versionOverride for the injected coordinate, so that coordinate is not an
+        // override and gets the prefix; the declared widget takes the override and does not.
+        File build = widgetProject();
+        daServer = daServer("[]");
+
+        int exitCode = novelRun(build, "-Dalignment.version=2.6.0", "-DversionOverride=3.0");
+
+        assertThat(exitCode).isEqualTo(0);
+        daServer.verify(
+                postRequestedFor(urlEqualTo(LOOKUP))
+                        .withRequestBody(matchingJsonPath("$.artifacts[?(@.version == '2.6.0.rhlw-00000')]")));
+        daServer.verify(
+                postRequestedFor(urlEqualTo(LOOKUP))
+                        .withRequestBody(matchingJsonPath("$.artifacts[?(@.version == '3.0')]")));
+        assertThat(readFile(build)).contains("value=\"3.0.0.n-00001\"");
+        assertThat(report()).contains("\"version\" : \"2.6.0.rhlw-00000-n-00001\"");
+    }
+
+    @Test
+    void versionOverrideWithPrefixAloneIsNotPrefixed() throws IOException {
+        File build = widgetProject();
+
+        int exitCode = new Cli().run(
+                new String[] {
+                        "-f",
+                        build.getAbsolutePath(),
+                        "-DenforceVersionPrefix=rhlw",
+                        "-DversionOverride=3.0" });
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(readFile(build)).contains("value=\"3.0\"");
+    }
+
+    @Test
+    void blankPrefixIsIgnoredAndDoesNotEnableVersioning() throws IOException {
+        File build = widgetProject();
+        String before = readFile(build);
+
+        int exitCode = new Cli().run(new String[] { "-f", build.getAbsolutePath(), "-DenforceVersionPrefix=" });
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(readFile(build)).isEqualTo(before);
+    }
+
+    @Test
+    void nonNumericPaddingFailsBeforeAnyLookup() throws IOException {
+        File build = widgetProject();
+        String before = readFile(build);
+        daServer = daServer("[]");
+
+        int exitCode = novelRun(build, "-DversionIncrementalSuffixPadding=abc");
+
+        assertThat(exitCode).isEqualTo(10);
+        assertThat(readFile(build)).isEqualTo(before);
+        daServer.verify(0, postRequestedFor(urlEqualTo(LOOKUP)));
+    }
+
     // ---- helpers ----
 
     /** Runs the CLI with the parameters PNC passes for a persistent LIGHTWELL_NOVEL build, plus {@code extra}. */
@@ -163,20 +267,41 @@ class EnforceVersionPrefixIT {
 
     /** A project whose pom template declares {@code org.acme:widget}, versioned through a build property. */
     private File widgetProject() throws IOException {
-        Files.createDirectories(projectDir.resolve("src/maven"));
-        write(
-                projectDir.resolve("src/maven/widget.pom"),
-                "<project>\n"
-                        + "  <modelVersion>4.0.0</modelVersion>\n"
-                        + "  <groupId>org.acme</groupId>\n"
-                        + "  <artifactId>widget</artifactId>\n"
-                        + "  <version>${widget.version}</version>\n"
+        return widgetProject("1.0");
+    }
+
+    private File widgetProject(String version) throws IOException {
+        pomTemplate("widget");
+        return write(
+                projectDir.resolve("build.xml"),
+                "<project name=\"widget\" default=\"all\">\n"
+                        + "  <property name=\"widget.version\" value=\"" + version + "\" />\n"
+                        + "  <target name=\"all\" />\n"
                         + "</project>\n");
+    }
+
+    /** {@code org.acme:widget} at {@code 1.0} and {@code org.acme:gadget} at {@code 1.0-SNAPSHOT}. */
+    private File widgetAndGadgetProject() throws IOException {
+        pomTemplate("widget");
+        pomTemplate("gadget");
         return write(
                 projectDir.resolve("build.xml"),
                 "<project name=\"widget\" default=\"all\">\n"
                         + "  <property name=\"widget.version\" value=\"1.0\" />\n"
+                        + "  <property name=\"gadget.version\" value=\"1.0-SNAPSHOT\" />\n"
                         + "  <target name=\"all\" />\n"
+                        + "</project>\n");
+    }
+
+    private void pomTemplate(String artifactId) throws IOException {
+        Files.createDirectories(projectDir.resolve("src/maven"));
+        write(
+                projectDir.resolve("src/maven/" + artifactId + ".pom"),
+                "<project>\n"
+                        + "  <modelVersion>4.0.0</modelVersion>\n"
+                        + "  <groupId>org.acme</groupId>\n"
+                        + "  <artifactId>" + artifactId + "</artifactId>\n"
+                        + "  <version>${" + artifactId + ".version}</version>\n"
                         + "</project>\n");
     }
 

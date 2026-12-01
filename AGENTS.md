@@ -81,16 +81,19 @@ See `CONTRIBUTING.md` for the full list; the ones most load-bearing for agents:
 - **Versioning is opt-in; there is no default suffix** — like PME's `VersioningState.isEnabled()`, the
   project version is only modified when `versionModification` is not `false` *and* a versioning option is
   configured (`Cli.isVersioningRequested()`; `versionIncrementalSuffix`, `versionOverride` or a non-blank
-  `enforceVersionPrefix`). Never
-  reintroduce a fallback suffix such as `redhat`. The deliberate deviation: an empty
-  `-DversionIncrementalSuffix=` or `-DversionOverride=` fails fast (exit 10) instead of PME's behaviour.
+  `enforceVersionPrefix`). Never reintroduce a fallback suffix such as `redhat`. The deliberate deviations: an
+  empty `-DversionIncrementalSuffix=` or `-DversionOverride=` fails fast (exit 10), and an empty
+  `-DenforceVersionPrefix=` is ignored with a warning and does not enable versioning (PME enables versioning for
+  any non-null value and then does nothing).
 - **DA lookup version vs group key** — the version sent to DA is `removeSnapshot(getOsgiVersion(v))` (PME
   `RESTCollector` order); the calculation group key is `getOsgiVersion(removeSnapshot(v))`. Versions sharing a base
   are computed once, from the highest DA build (`VersionIncrementer.nextVersionForGroup`). Do not reintroduce
   per-literal DA lookups or per-literal first-wins computation (issue #67).
 - **`enforceVersionPrefix`** (PME `VersionCalculator.enforceVersionPrefix`) is applied to every starting version
-  except a `versionOverride`: last in the DA lookup version, and before grouping/calculation. The declared literal
-  stays the rewrite key. PNC passes `rhlw` for LIGHTWELL_NOVEL builds; without it the version fails promotion.
+  except a `versionOverride`: last in the DA lookup version, and before grouping/calculation. `-SNAPSHOT` and
+  `versionSuffixStrip` dev markers are removed first (`VersionIncrementer.prefixStartingVersion`); otherwise a dev
+  marker is no longer trailing once the prefix is appended and survives. The declared literal stays the rewrite key.
+  PNC passes `rhlw` for LIGHTWELL_NOVEL builds; without it the version fails promotion.
 
 ## Submitting changes
 

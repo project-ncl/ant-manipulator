@@ -187,12 +187,18 @@ like `<v>.rhlw-NNNNN-n-NNNNN`.
 * The reference counts as present when it appears anywhere in the version, preceded by `.` or `-` and
   followed by `-` and digits (`1.0.rhlw-00003`, `1.0-rhlw-1`).
 * It applies to versions declared by the build and to `alignment.version`, but **not** to
-  `versionOverride`, as in PME.
+  `versionOverride`, as in PME. When `alignment.version` and `versionOverride` are both set, the injected
+  coordinate uses `alignment.version` and is prefixed; the other coordinates use the override and are not.
+* `-SNAPSHOT` and [dev markers](#suffix-stripping) are removed **before** the reference is appended, so
+  with `-DversionSuffixStrip=dev` a declared `1.0-dev` becomes `1.0.0.rhlw-00000-n-00001`, not
+  `1.0.0.dev-rhlw-00000-n-00001`.
 * The declared definition sites are still the ones rewritten, and the
   [alignment report](report.html#pme-alignment-report) keeps the declared version as `originalGAV`.
 * On its own (no `versionIncrementalSuffix`) it enables version modification, as in PME: the result is
   the prefixed, normalised version (`1.0` → `1.0.0.rhlw-00000`) and no DA lookup happens.
-* A blank value is ignored. It is ignored when `versionModification=false`.
+* A blank value (`-DenforceVersionPrefix=`) is ignored with a warning and does not enable version
+  modification. This deliberately differs from PME, which enables versioning for any value and then does
+  nothing. The property is also ignored when `versionModification=false`.
 
 ## Version Increment Padding
 
