@@ -256,6 +256,49 @@ class VersionOverrideIT {
     }
 
     @Test
+    void alignmentVersionIsNotARewriteKeyWhenTheCoordinateIsDeclared() throws IOException {
+        // An unrelated property that merely shares the injected version's value must be left alone.
+        File build = widgetProject("  <property name=\"unrelated.lib.version\" value=\"2.0\" />\n");
+        daServer = stubFirstBuildDaServer();
+
+        int exitCode = new Cli().run(
+                new String[] {
+                        "-f",
+                        build.getAbsolutePath(),
+                        "-Dalignment.groupId=org.acme",
+                        "-Dalignment.artifactId=widget",
+                        "-Dalignment.version=2.0",
+                        "-DrestURL=" + daBaseUrl(),
+                        "-DversionIncrementalSuffix=redhat" });
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(readFile(build))
+                .contains("<property name=\"widget.version\" value=\"2.0.0.redhat-00001\" />")
+                .contains("<property name=\"unrelated.lib.version\" value=\"2.0\" />");
+    }
+
+    @Test
+    void versionOverrideIsNotARewriteKeyEither() throws IOException {
+        // Same guarantee for the global option: only declared versions are rewritten. The suffix makes a wrongly
+        // rewritten property visible (without it the result would equal the property's own value).
+        File build = widgetProject("  <property name=\"unrelated.lib.version\" value=\"3.1.0.Final\" />\n");
+        daServer = stubFirstBuildDaServer();
+
+        int exitCode = new Cli().run(
+                new String[] {
+                        "-f",
+                        build.getAbsolutePath(),
+                        "-DrestURL=" + daBaseUrl(),
+                        "-DversionIncrementalSuffix=redhat",
+                        "-DversionOverride=3.1.0.Final" });
+
+        assertThat(exitCode).isEqualTo(0);
+        assertThat(readFile(build))
+                .contains("<property name=\"widget.version\" value=\"3.1.0.Final-redhat-00001\" />")
+                .contains("<property name=\"unrelated.lib.version\" value=\"3.1.0.Final\" />");
+    }
+
+    @Test
     void versionOverrideAppliesToEveryDiscoveredCoordinateWithoutDa() throws IOException {
         File build = widgetProject();
 
@@ -334,6 +377,11 @@ class VersionOverrideIT {
 
     /** A project whose pom template declares {@code org.acme:widget}, versioned through a build property. */
     private File widgetProject() throws IOException {
+        return widgetProject("");
+    }
+
+    /** As {@link #widgetProject()}, with {@code extraBuildLines} added to the build file after the version. */
+    private File widgetProject(String extraBuildLines) throws IOException {
         Files.createDirectories(projectDir.resolve("src/maven"));
         write(
                 projectDir.resolve("src/maven/widget.pom"),
@@ -347,6 +395,7 @@ class VersionOverrideIT {
                 projectDir.resolve("build.xml"),
                 "<project name=\"widget\" default=\"all\">\n"
                         + "  <property name=\"widget.version\" value=\"1.0\" />\n"
+                        + extraBuildLines
                         + "  <target name=\"all\" />\n"
                         + "</project>\n");
     }
