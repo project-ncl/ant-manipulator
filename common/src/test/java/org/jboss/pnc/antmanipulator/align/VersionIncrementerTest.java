@@ -460,6 +460,58 @@ class VersionIncrementerTest {
             assertThat(novel.nextVersion(start, "2.6.0.rhlw-00000-n-00003").getNewVersion())
                     .isEqualTo("2.6.0.rhlw-00000-n-00004");
         }
+
+        @Test
+        void prefixMetacharactersAreMatchedLiterally() {
+            // Pattern.quote: the '.' in "r.h" must not match any character, so "rxh-00001" is not the reference.
+            // (How it is then appended is PME's Version.appendQualifierSuffix, so only detection is pinned here.)
+            assertThat(VersionIncrementer.enforceVersionPrefix("1.0.rxh-00001", "r.h", 5))
+                    .isNotEqualTo("1.0.rxh-00001");
+            assertThat(VersionIncrementer.enforceVersionPrefix("1.0.r.h-00001", "r.h", 5)).isEqualTo("1.0.r.h-00001");
+        }
+
+        @Test
+        void prefixThatIsASubstringOfALongerReferenceIsStillAppended() {
+            // "rh" needs [.-]rh-<digits>; "rhlw-00001" does not count.
+            assertThat(VersionIncrementer.enforceVersionPrefix("1.0.rhlw-00001", "rh", 5))
+                    .isEqualTo("1.0.rhlw-00001-rh-00000");
+        }
+    }
+
+    /** {@code prefixStartingVersion}: SNAPSHOT and dev markers go before the prefix is appended. */
+    @Nested
+    class PrefixStartingVersion {
+
+        @ParameterizedTest
+        @CsvSource({
+                "2.6.0, 2.6.0.rhlw-00000",
+                "1.0-SNAPSHOT, 1.0.rhlw-00000",
+                "1.0-dev, 1.0.rhlw-00000",
+                "1.0-dev-SNAPSHOT, 1.0.rhlw-00000",
+                "2.6.0.rhlw-00000, 2.6.0.rhlw-00000" })
+        void snapshotAndDevMarkersAreRemovedBeforeThePrefix(String version, String expected) {
+            assertThat(VersionIncrementer.prefixStartingVersion(version, "rhlw", 5, "dev")).isEqualTo(expected);
+        }
+
+        @Test
+        void devMarkersAreKeptWhenNoneAreConfigured() {
+            assertThat(VersionIncrementer.prefixStartingVersion("1.0-dev", "rhlw", 5, ""))
+                    .isEqualTo("1.0-dev-rhlw-00000");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "SNAPSHOT", "-SNAPSHOT" })
+        void versionWithNothingUsableLeftIsReturnedUnchanged(String version) {
+            // Left for the calculation to reject, rather than prefixing an empty stem.
+            assertThat(VersionIncrementer.prefixStartingVersion(version, "rhlw", 5, "dev")).isEqualTo(version);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        void blankPrefixReturnsTheVersionUnchanged(String prefix) {
+            assertThat(VersionIncrementer.prefixStartingVersion("1.0-SNAPSHOT", prefix, 5, "dev"))
+                    .isEqualTo("1.0-SNAPSHOT");
+        }
     }
 
     /**

@@ -330,6 +330,30 @@ public final class VersionIncrementer {
         return Version.appendQualifierSuffix(version, reference + "-" + pad(0, Math.max(1, padding)));
     }
 
+    /**
+     * A starting version prepared for {@link #enforceVersionPrefix}: {@code -SNAPSHOT} and trailing
+     * {@code devMarkers} are removed first, because once the prefix is appended they are no longer trailing and
+     * would survive into the published version ({@code 1.0-dev} becomes {@code 1.0.rhlw-00000}, not
+     * {@code 1.0-dev-rhlw-00000}). If nothing usable remains the version is returned unchanged, so the calculation
+     * reports it as unusable. A blank {@code prefix} returns the version unchanged.
+     *
+     * @param version the starting version
+     * @param prefix the reference to enforce, e.g. {@code rhlw}
+     * @param padding the zero-padding width of the appended serial
+     * @param devMarkers comma-separated dev markers ({@code versionSuffixStrip}), or {@code null}
+     * @return the version carrying the prefix
+     */
+    public static String prefixStartingVersion(String version, String prefix, int padding, String devMarkers) {
+        if (version == null || prefix == null || prefix.trim().isEmpty()) {
+            return version;
+        }
+        String stem = stripDevTails(Version.removeSnapshot(version.trim()), compileDevTail(devMarkers));
+        if (stem.trim().isEmpty()) {
+            return version;
+        }
+        return enforceVersionPrefix(stem, prefix, padding);
+    }
+
     /** @throws ManipulationException if {@code stem} has no usable content once trimmed */
     private static void requireUsableStem(String stem, String original) throws ManipulationException {
         if (stem == null || stem.trim().isEmpty()) {
@@ -345,6 +369,10 @@ public final class VersionIncrementer {
      * repeatedly so stacked markers ({@code 1.0-dev-dev}) collapse fully. No-op when none are configured.
      */
     private String stripDevTails(String version) {
+        return stripDevTails(version, devTail);
+    }
+
+    private static String stripDevTails(String version, Pattern devTail) {
         if (devTail == null) {
             return version;
         }
