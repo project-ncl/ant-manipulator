@@ -83,37 +83,67 @@ recognise that form. When `versionModification=false`, an empty suffix is ignore
 
 ## Version Override
 
-`versionOverride` mirrors PME's property of the same name. It replaces the version found in the build
-files with the one you give as the **starting version**, for every discovered coordinate.
+The version can be forcibly overridden with the property `versionOverride`, as in PME. The value you
+give replaces the version found in the build files as the **starting version** for every discovered
+coordinate (including each module of a multi-module project).
 
 | Property | Description | Default |
 | --- | --- | --- |
 | `versionOverride` | Starting version used instead of the declared one | — (none) |
 
 ```bash
--DversionOverride=1.2.0.Final
-# 1.0  →  1.2.0.Final
+-DversionOverride=6.1.0.Final
+# if the declared version is 6.2.0, the new version is 6.1.0.Final
 ```
 
-The override is processed as PME does: `-SNAPSHOT` is removed and the result is OSGi-normalised, so
-`1.2.0-SNAPSHOT` becomes `1.2.0` and `1.2-beta1` becomes `1.2.0.beta1`. Dev markers
-(`versionSuffixStrip`) are not stripped, because you typed the version explicitly.
+Like any versioning option, `versionOverride` is opt-in and does nothing when
+[`versionModification=false`](#disabling-version-modification).
 
-* **Without** `versionIncrementalSuffix` the normalised override is the final version. No DA lookup
-  happens, so `restURL` is not needed.
-* **With** `versionIncrementalSuffix` the override is the version DA is asked about, and the suffix is
-  applied on top (`1.2.0.Final` → `1.2.0.Final-redhat-00001`). This needs `restURL`; if it is missing the
-  run fails with exit code `10` rather than silently publishing without the suffix.
+### How the override is processed
 
-The definition sites of every declared version are rewritten to the result, and the
-[alignment report](report.html#pme-alignment-report) still shows the declared version as `originalGAV`.
+As in PME, `-SNAPSHOT` is removed from the override and the result is made OSGi-compliant, so
+`1.2.0-SNAPSHOT` becomes `1.2.0` and `1.2-beta1` becomes `1.2.0.beta1`. A plain `1.2` is left as is.
+Dev markers (`versionSuffixStrip`) are not stripped, because you typed the version explicitly.
 
-An **empty** value (`-DversionOverride=`) is rejected with exit code `10` before any file is read or
-modified; it is ignored when `versionModification=false`. This is the same deliberate deviation from PME
-as for an empty `versionIncrementalSuffix`.
+What happens next depends on whether a rebuild suffix is configured:
 
-The override only applies to coordinates that exist: ones the build declares, or ones injected with
-`alignment.groupId`/`alignment.artifactId`. If there are none, nothing is aligned (a warning is logged).
+| Options | Result | `restURL` needed |
+| --- | --- | --- |
+| `versionOverride` only | The processed override is the final version | No (no DA lookup) |
+| `versionOverride` + `versionIncrementalSuffix` | DA is asked about the override and the suffix is applied on top: `6.1.0.Final` → `6.1.0.Final-redhat-00001` | Yes |
+
+If `versionIncrementalSuffix` is set but `restURL` is not, the run fails with exit code `10` rather than
+silently publishing without the suffix.
+
+### Overriding the suffix
+
+`versionOverride` is meant to override the **version only**, not the suffix. As in PME, an override that
+already carries the rebuild suffix does not pin the serial. With `-DversionIncrementalSuffix=redhat`,
+
+```bash
+-DversionOverride=6.1.0.Final-redhat-1
+```
+
+does not publish `6.1.0.Final-redhat-1`: the serial is recomputed from DA, giving `6.1.0.Final-redhat-00001`
+for a first build or the next serial after DA's latest build (for example `6.1.0.Final-redhat-00002`).
+ant-manipulator has no equivalent of PME's `versionSuffix`, so there is currently no way to force an exact serial.
+
+### Multi-module projects
+
+The override applies to every module. Modules that declare different versions, or take them from different
+properties, are all moved to the same version, and every definition site is rewritten to the result. The
+[alignment report](report.html#pme-alignment-report) still lists each module with its declared version as
+`originalGAV`. Only versions the build **declares** are rewritten: an unrelated property that merely has the
+same value as the override is left alone.
+
+### Empty values and missing coordinates
+
+* An **empty** value (`-DversionOverride=`) is rejected with exit code `10` before any file is read or
+  modified, and is ignored when `versionModification=false`. This is the same deliberate deviation from
+  PME as for an empty `versionIncrementalSuffix`.
+* The override only applies to coordinates that exist: ones the build declares, or ones injected with
+  `alignment.groupId`/`alignment.artifactId`. If there are none, nothing is aligned and a warning is
+  logged.
 
 ### Relation to `alignment.version`
 
