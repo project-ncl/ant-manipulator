@@ -10,7 +10,7 @@
 
   <groupId>org.jboss.pnc.ant-manipulator</groupId>
   <artifactId>ant-manipulator-parent</artifactId>
-  <version>0.6-SNAPSHOT</version>
+  <version>0.6</version>
   <packaging>pom</packaging>
 
   <name>Ant Manipulator Parent</name>
@@ -44,7 +44,7 @@
   <scm>
     <connection>scm:git:https://github.com/project-ncl/ant-manipulator.git</connection>
     <developerConnection>scm:git:git@github.com:project-ncl/ant-manipulator.git</developerConnection>
-    <tag>HEAD</tag>
+    <tag>0.6</tag>
     <url>https://github.com/project-ncl/ant-manipulator</url>
   </scm>
 
